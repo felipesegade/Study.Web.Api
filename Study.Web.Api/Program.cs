@@ -1,14 +1,62 @@
 using System.ComponentModel;
+using OpenTelemetry.Metrics;
+using OpenTelemetry.Resources;
+using OpenTelemetry.Trace;
 using Scalar.AspNetCore;
 using Serilog;
 
 var builder = WebApplication.CreateBuilder(args);
 
+const string serviceName = "Study.Web.Api";
+var otlpEndpointConfigured = !string.IsNullOrWhiteSpace(builder.Configuration["OTEL_EXPORTER_OTLP_ENDPOINT"]);
+var tracesEndpointConfigured = otlpEndpointConfigured ||
+                               !string.IsNullOrWhiteSpace(builder.Configuration["OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"]);
+var metricsEndpointConfigured = otlpEndpointConfigured ||
+                                !string.IsNullOrWhiteSpace(builder.Configuration["OTEL_EXPORTER_OTLP_METRICS_ENDPOINT"]);
+var logsEndpointConfigured = otlpEndpointConfigured ||
+                             !string.IsNullOrWhiteSpace(builder.Configuration["OTEL_EXPORTER_OTLP_LOGS_ENDPOINT"]);
+
 // Add services to the container.
 // Learn more about configuring OpenAPI at https://aka.ms/aspnet/openapi
 builder.Services.AddOpenApi();
 
-builder.Services.AddSerilog(configure => configure.ReadFrom.Configuration(builder.Configuration));
+builder.Services.AddOpenTelemetry()
+    .ConfigureResource(resource => resource.AddService(serviceName))
+    .WithTracing(tracing =>
+    {
+        tracing.AddAspNetCoreInstrumentation()
+            .AddHttpClientInstrumentation();
+
+        if (tracesEndpointConfigured)
+        {
+            tracing.AddOtlpExporter();
+        }
+    })
+    .WithMetrics(metrics =>
+    {
+        metrics.AddAspNetCoreInstrumentation()
+            .AddHttpClientInstrumentation()
+            .AddRuntimeInstrumentation();
+
+        if (metricsEndpointConfigured)
+        {
+            metrics.AddOtlpExporter();
+        }
+    });
+
+builder.Services.AddSerilog(configure =>
+{
+    configure.ReadFrom.Configuration(builder.Configuration);
+
+    if (logsEndpointConfigured)
+    {
+        configure.WriteTo.OpenTelemetry(options =>
+            options.ResourceAttributes = new Dictionary<string, object>
+            {
+                ["service.name"] = serviceName
+            });
+    }
+});
 
 var app = builder.Build();
 
